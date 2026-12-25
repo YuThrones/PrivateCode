@@ -73,81 +73,86 @@ public:
         int n = points.size();
         if (n < 4) return 0;
 
-        // ---------- 1. 坐标压缩 ----------
-        // xs / ys：去重、升序排列后的真实坐标。
-        // rank 就是"真实坐标在 xs/ys 里的下标"，范围 0..nx-1 / 0..ny-1。
+        // ===== 第 0 步：准备 xs / ys 两个"去重排序后的坐标表" =====
         vector<int> xs, ys;
-        xs.reserve(n); ys.reserve(n);
         for (auto& p : points) {
             xs.push_back(p[0]);
             ys.push_back(p[1]);
         }
-        sort(xs.begin(), xs.end()); xs.erase(unique(xs.begin(), xs.end()), xs.end());
-        sort(ys.begin(), ys.end()); ys.erase(unique(ys.begin(), ys.end()), ys.end());
-        int nx = xs.size(), ny = ys.size();
+        // sort：从小到大排序
+        sort(xs.begin(), xs.end());
+        sort(ys.begin(), ys.end());
+        // unique：把相邻重复的挪到后面，返回"不重复部分"的末尾
+        // erase：把末尾那些重复的删掉。这两行合起来 = 去重
+        xs.erase(unique(xs.begin(), xs.end()), xs.end());
+        ys.erase(unique(ys.begin(), ys.end()), ys.end());
 
-        // 真实坐标 -> rank
-        auto getX = [&](int x) { return int(lower_bound(xs.begin(), xs.end(), x) - xs.begin()); };
-        auto getY = [&](int y) { return int(lower_bound(ys.begin(), ys.end(), y) - ys.begin()); };
+        int nx = xs.size(); // 不同 x 的个数
+        int ny = ys.size(); // 不同 y 的个数
 
-        // ---------- 2. 每列一个 bitset ----------
-        // B[c] 是长度为 ny 的位向量：第 r 位为 1 表示"第 c 列在第 r 行有点"。
-        // ny <= n <= 200，所以每个 bitset 最多 4 个 64 位字。
-        int W = (ny + 63) / 64;                       // 每个 bitset 需要多少个 64 位字
-        vector<vector<unsigned long long>> B(nx, vector<unsigned long long>(W, 0));
+        // ===== 第 1 步：真实坐标 -> rank（下标） =====
+        // 坐标范围 0..40000，开 40001 的数组直接当查表用。
+        // rankX[x] = x 在 xs 里的下标；rankY[y] = y 在 ys 里的下标。
+        vector<int> rankX(40001, -1), rankY(40001, -1);
+        for (int i = 0; i < nx; ++i) rankX[xs[i]] = i;
+        for (int i = 0; i < ny; ++i) rankY[ys[i]] = i;
+
+        // ===== 第 2 步：每列一个 bitset =====
+        // 每个 bitset 有 ny 位，第 r 位 = 1 表示"这一列在第 r 行有点"。
+        // 64 位一个字，所以需要 W 个字。
+        int W = (ny + 63) / 64;
+        vector<vector<unsigned long long>> B(
+            nx, vector<unsigned long long>(W, 0));
+
         for (auto& p : points) {
-            int c = getX(p[0]);
-            int r = getY(p[1]);
-            B[c][r >> 6] |= 1ULL << (r & 63);         // 第 r 位置 1
+            int c = rankX[p[0]]; // 列 rank
+            int r = rankY[p[1]]; // 行 rank
+            // r / 64 决定第几个字，r % 64 决定字内第几位
+            B[c][r >> 6] |= (1ULL << (r & 63));
         }
 
-        // 每列的点数；少于 2 个点的列不可能参与矩形
+        // 每列有多少个点（数 bitset 里 1 的个数）
         vector<int> cnt(nx, 0);
         for (int c = 0; c < nx; ++c)
             for (int w = 0; w < W; ++w)
                 cnt[c] += __builtin_popcountll(B[c][w]);
 
-        // 全局最小行距：任意两行真实 y 之差的下界。
-        // 因为相邻行的差都 >= minGap，跨多行的差只会更大。
+        // 全局最小行距：相邻真实 y 的最小差
         long long minGap = LLONG_MAX;
         for (int r = 1; r < ny; ++r)
             minGap = min(minGap, (long long)ys[r] - ys[r - 1]);
 
         long long best = LLONG_MAX;
 
-        // ---------- 3. 枚举列对 (a, b) ----------
+        // ===== 第 3 步：枚举两列 =====
         for (int a = 0; a < nx; ++a) {
-            if (cnt[a] < 2) continue;                 // a 列自身不足两点，跳过
+            if (cnt[a] < 2) continue;
             for (int b = a + 1; b < nx; ++b) {
-                if (cnt[b] < 2) continue;             // b 列不足两点，跳过
-                long long dx = xs[b] - xs[a];         // 宽度（真实 x 差）
+                if (cnt[b] < 2) continue;
+                long long dx = xs[b] - xs[a];
 
-                // 剪枝：b 增大时 dx 单调增，而高度至少是 minGap。
-                // 一旦 dx * minGap >= best，当前及后面所有 b 都不可能更优。
+                // 剪枝
                 if (minGap != LLONG_MAX && dx * minGap >= best) break;
 
-                // ---------- 4. 求两列公共行中"相邻两行"的最小真实高度差 ----------
-                // B[a] & B[b] 的第 r 位为 1  <=>  两列在第 r 行都有点。
-                // 按 rank 从小到大遍历公共行，只比较相邻公共行：
-                // 公共行里任意两行的最小差一定出现在相邻的一对之间。
-                int prevRank = -1;                    // 上一个公共行的 rank
-                long long height = LLONG_MAX;         // 这对列能围出的最小高度
+                // ===== 第 4 步：两列 bitset 求交，扫公共行 =====
+                int prevRank = -1;
+                long long height = LLONG_MAX;
                 for (int w = 0; w < W; ++w) {
-                    unsigned long long m = B[a][w] & B[b][w];  // 第 w 个字的公共行
+                    unsigned long long m = B[a][w] & B[b][w];
                     while (m) {
-                        int r = (w << 6) + __builtin_ctzll(m); // 最低 set bit 的行 rank
-                        m &= m - 1;                            // 清掉最低位
+                        int r = (w << 6) + __builtin_ctzll(m);
+                        m &= m - 1;
                         if (prevRank >= 0)
                             height = min(height, (long long)ys[r] - ys[prevRank]);
                         prevRank = r;
                     }
                 }
 
-                if (height != LLONG_MAX)              // 至少有两个公共行才构成矩形
+                if (height != LLONG_MAX)
                     best = min(best, dx * height);
             }
         }
 
-        return best == LLONG_MAX ? 0 : (int)best;     // 无矩形返回 0
+        return best == LLONG_MAX ? 0 : (int)best;
     }
 };
